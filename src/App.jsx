@@ -1,5 +1,5 @@
 
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import { assignmentQuestions } from "./data";
 import { newQuestions } from "./newData";
 import "./style.css";
@@ -48,6 +48,8 @@ function App(){
  const [showExplanation,setShowExplanation] = useState(false);
  const [mobileNav,setMobileNav] = useState(false);
  const [filter,setFilter] = useState("all");
+ const [reviewFilter,setReviewFilter] = useState("all");
+ const submittedSessionRef=useRef(null);
 
  useEffect(()=>{localStorage.setItem(STORE,JSON.stringify(store));},[store]);
  useEffect(()=>{
@@ -71,9 +73,10 @@ function App(){
 
  const weekCounts=useMemo(()=>Object.fromEntries(WEEK_INFO.map(w=>[w.week,assignmentQuestions.filter(q=>q.week===w.week).length])),[]);
  function begin(type,qs,title){
+   submittedSessionRef.current=null;
    setAnswers({});setReview({});setIndex(0);setShowSubmit(false);setShowExplanation(false);setSeconds(50*60);
    setSession({id:Date.now(),type,questions:qs,title,finished:false});
-   setPage("quiz");setMobileNav(false);
+   setReviewFilter("all");setPage("quiz");setMobileNav(false);
  }
  function startWeek(w){
    const qs=shuffle(assignmentQuestions.filter(q=>q.week===w));
@@ -89,18 +92,28 @@ function App(){
    begin("new",qs,"New questions practice");
  }
  function finishSession(){
-   if(!session || session.finished)return;
+   if(!session || session.finished || submittedSessionRef.current===session.id)return;
+   submittedSessionRef.current=session.id;
    const total=session.questions.length;
    const c=session.questions.filter(q=>answers[q.id]===q.answer).length;
    const w=session.questions.filter(q=>answers[q.id]!==undefined && answers[q.id]!==q.answer).length;
    const s=total-c-w;
    const marks=c*1.5-w*.5;
    const result={id:Date.now(),type:session.type,title:session.title,total,correct:c,wrong:w,skipped:s,score:marks,max:total*1.5,date:new Date().toISOString()};
+   const answerReview=session.questions.map((question,questionIndex)=>{
+     const selectedAnswer=answers[question.id];
+     return {
+       question:{...question,options:[...question.options]},
+       questionNumber:questionIndex+1,
+       selectedAnswer,
+       status:selectedAnswer===undefined?"skipped":selectedAnswer===question.answer?"correct":"wrong"
+     };
+   });
    setStore(old=>{
      const oldStats=old.stats||{attempts:0,best:0,correct:0,wrong:0,skipped:0};
-     return {...old,stats:{attempts:oldStats.attempts+1,best:Math.max(oldStats.best,marks),correct:oldStats.correct+c,wrong:oldStats.wrong+w,skipped:oldStats.skipped+skippedCount},history:[result,...(old.history||[])].slice(0,30),completedWeeks:session.type==="week"?[...new Set([...(old.completedWeeks||[]),Number(session.questions[0]?.week)])]:(old.completedWeeks||[])};
+     return {...old,stats:{attempts:oldStats.attempts+1,best:Math.max(oldStats.best,marks),correct:oldStats.correct+c,wrong:oldStats.wrong+w,skipped:oldStats.skipped+s},history:[result,...(old.history||[])].slice(0,30),completedWeeks:session.type==="week"?[...new Set([...(old.completedWeeks||[]),Number(session.questions[0]?.week)])]:(old.completedWeeks||[])};
    });
-   setSession(s=>({...s,finished:true,result:{total,correct:c,wrong:w,skipped:skippedCount,score:marks,max:total*1.5}}));
+   setSession(s=>({...s,finished:true,result:{...result,answerReview}}));
    setShowSubmit(false);setPage("result");
  }
  function choose(opt){if(session?.finished)return;setAnswers(a=>({...a,[current.id]:opt}));setShowExplanation(false);}
@@ -136,7 +149,39 @@ function App(){
  }
  if(page==="result" && session?.finished){
    const r=session.result;
-   return <div className="result-page"><div className="result-card"><div className="result-icon"><Icon name="target"/></div><span className="eyebrow">ASSESSMENT COMPLETE</span><h1>Nice work. Here's your result.</h1><p className="muted">{session.title} · {new Date().toLocaleDateString()}</p><div className="score-circle"><strong>{fmt(r.score)}</strong><span>out of {fmt(r.max)}</span></div><div className="result-grid"><div><b className="green">{r.correct}</b><span>Correct</span></div><div><b className="red">{r.wrong}</b><span>Incorrect</span></div><div><b>{r.skipped}</b><span>Skipped</span></div><div><b>{r.total?Math.round(r.correct/r.total*100):0}%</b><span>Accuracy</span></div></div><div className="result-note">{session.type==="mock"?"Scoring: +1.5 correct · −0.5 incorrect · 0 skipped":"Practice scoring uses the same marking scheme for progress tracking."}</div><div className="modal-actions"><button className="btn btn-quiet" onClick={()=>nav("dashboard")}>Dashboard</button><button className="btn btn-primary" onClick={()=>{setSession(null);nav(session.type==="week"?"weeks":session.type==="new"?"new":"mock")}}>Back to practice</button></div></div></div>
+   const visibleReview=(r.answerReview||[]).filter(item=>reviewFilter==="all"||item.status===reviewFilter);
+   return <div className="result-page">
+    <div className="result-card">
+     <div className="result-icon"><Icon name="target"/></div><span className="eyebrow">ASSESSMENT COMPLETE</span><h1>Nice work. Here's your result.</h1><p className="muted">{session.title} · {new Date().toLocaleDateString()}</p>
+     <div className="score-circle"><strong>{fmt(r.score)}</strong><span>Final score out of {fmt(r.max)}</span></div>
+     <div className="result-grid"><div><b>{r.total}</b><span>Total questions</span></div><div><b className="green">{r.correct}</b><span>Correct</span></div><div><b className="red">{r.wrong}</b><span>Wrong</span></div><div><b>{r.skipped}</b><span>Skipped</span></div><div><b>{r.total?Math.round(r.correct/r.total*100):0}%</b><span>Accuracy</span></div></div>
+     <div className="result-note">Scoring: +1.5 correct · −0.5 wrong · 0 skipped</div>
+     <div className="modal-actions"><button className="btn btn-quiet" onClick={()=>nav("dashboard")}>Dashboard</button><button className="btn btn-primary" onClick={()=>{setSession(null);nav(session.type==="week"?"weeks":session.type==="new"?"new":"mock")}}>Back to practice</button></div>
+    </div>
+    <section className="answer-review" aria-labelledby="answer-review-title">
+     <div className="answer-review-head"><div><span className="eyebrow">QUESTION-BY-QUESTION</span><h2 id="answer-review-title">Answer Review</h2></div>
+      <div className="review-filters" aria-label="Filter answers">
+       {["all","correct","wrong","skipped"].map(status=><button key={status} className={reviewFilter===status?"selected":""} aria-pressed={reviewFilter===status} onClick={()=>setReviewFilter(status)}>{status[0].toUpperCase()+status.slice(1)}</button>)}
+      </div>
+     </div>
+     <div className="answer-review-list">
+      {visibleReview.map(({question,questionNumber,selectedAnswer,status})=>{
+       const correctText=`${String.fromCharCode(65+question.answer)}. ${question.options[question.answer]}`;
+       const selectedText=selectedAnswer===undefined?null:`${String.fromCharCode(65+selectedAnswer)}. ${question.options[selectedAnswer]}`;
+       return <article className={`answer-review-card ${status}`} key={question.id}>
+        <div className="answer-review-question"><span>Question {questionNumber}</span><span className={`answer-status ${status}`}>{status[0].toUpperCase()+status.slice(1)}</span></div>
+        <h3>{question.question}</h3>
+        <div className="answer-review-details">
+         <div className="review-answer"><b>Your Answer</b>{status==="skipped"?<p className="skipped-message">You did not attempt this question.</p>:<p className={status==="correct"?"answer-correct":"answer-wrong"}>{selectedText}</p>}</div>
+         <div className="review-answer"><b>Correct Answer</b><p className="answer-correct">{correctText}</p></div>
+        </div>
+        {question.explanation&&<div className="review-explanation"><b>Explanation</b><p>{question.explanation}</p></div>}
+       </article>;
+      })}
+      {!visibleReview.length&&<div className="answer-review-empty">No questions match this filter.</div>}
+     </div>
+    </section>
+   </div>
  }
  const filteredHistory=history.filter(h=>filter==="all"||h.type===filter);
  return <div className="app-shell">
